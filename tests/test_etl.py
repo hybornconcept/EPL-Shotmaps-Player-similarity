@@ -117,6 +117,46 @@ def test_etl_end_to_end_and_idempotency(tmp_settings: Settings) -> None:
     assert not repo.get_table_row_counts().empty
 
 
+def test_goal_reconciliation_counts_own_goal_shots_and_reports_examples(
+    tmp_settings: Settings,
+) -> None:
+    warehouse = tmp_settings.warehouse_dir
+    warehouse.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        {
+            "match_id": ["own_goal", "missing_goal"],
+            "match_date": [pd.Timestamp("2020-01-01"), pd.Timestamp("2020-01-02")],
+            "home_goals": [0, 2],
+            "away_goals": [1, 0],
+            "is_finished": [True, True],
+        }
+    ).to_parquet(warehouse / "matches.parquet", index=False)
+    pd.DataFrame(
+        {
+            "shot_id": ["og-1"],
+            "match_id": ["own_goal"],
+            "is_goal": [False],
+            "is_own_goal": [True],
+            "xg": [0.0],
+            "x_norm": [0.5],
+            "y_norm": [0.5],
+        }
+    ).to_parquet(warehouse / "shots.parquet", index=False)
+    pd.DataFrame(
+        {"match_id": ["own_goal", "missing_goal"], "own_goals": [0, 0], "minutes": [90, 90]}
+    ).to_parquet(warehouse / "player_matches.parquet", index=False)
+    pd.DataFrame({"similarity_pct": [50.0]}).to_parquet(
+        warehouse / "player_similarity.parquet", index=False
+    )
+
+    report = run_quality_checks(tmp_settings)
+    result = next(r for r in report.results if r.check_name == "match_goal_reconciliation")
+
+    assert result.failed_count == 1
+    assert "missing_goal: 0/2" in result.detail
+    assert "own_goal" not in result.detail
+
+
 def test_cli_help_and_demo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runner = CliRunner()
     res_help = runner.invoke(cli_module.app, ["--help"])

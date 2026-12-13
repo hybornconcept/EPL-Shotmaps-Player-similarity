@@ -67,25 +67,54 @@ def run_quality_checks(settings: Settings) -> QualityReport:
                 "error",
                 """
                 WITH sg AS (
-                    SELECT match_id, SUM(CASE WHEN is_goal THEN 1 ELSE 0 END) AS s_goals
+                    SELECT
+                        match_id,
+                        SUM(CASE WHEN is_goal THEN 1 ELSE 0 END) AS shot_goals,
+                        SUM(CASE WHEN is_own_goal THEN 1 ELSE 0 END) AS shot_own_goals
                     FROM shots GROUP BY match_id
                 ),
                 og AS (
-                    SELECT match_id, SUM(own_goals) AS og_goals
+                    SELECT match_id, SUM(own_goals) AS roster_own_goals
                     FROM player_matches GROUP BY match_id
                 ),
                 bad AS (
-                    SELECT m.match_id
+                    SELECT
+                        m.match_id,
+                        COALESCE(sg.shot_goals, 0)
+                            + GREATEST(
+                                COALESCE(sg.shot_own_goals, 0),
+                                COALESCE(og.roster_own_goals, 0)
+                            ) AS observed,
+                        m.home_goals + m.away_goals AS expected
                     FROM matches m
                     LEFT JOIN sg ON m.match_id = sg.match_id
                     LEFT JOIN og ON m.match_id = og.match_id
                     WHERE m.is_finished
-                      AND (COALESCE(sg.s_goals, 0) + COALESCE(og.og_goals, 0))
-                          <> (m.home_goals + m.away_goals)
+                      AND (
+                          COALESCE(sg.shot_goals, 0)
+                              + GREATEST(
+                                  COALESCE(sg.shot_own_goals, 0),
+                                  COALESCE(og.roster_own_goals, 0)
+                              )
+                      ) <> (m.home_goals + m.away_goals)
+                ),
+                examples AS (
+                    SELECT STRING_AGG(
+                        CONCAT(
+                            match_id, ': ', CAST(observed AS VARCHAR), '/',
+                            CAST(expected AS VARCHAR)
+                        ),
+                        ', ' ORDER BY match_id
+                    ) AS rows
+                    FROM (SELECT * FROM bad ORDER BY match_id LIMIT 5)
                 )
                 SELECT
                     COUNT(*)::BIGINT AS bad,
-                    CONCAT(CAST(COUNT(*) AS VARCHAR), ' matches with goal mismatch') AS detail
+                    CONCAT(
+                        CAST(COUNT(*) AS VARCHAR),
+                        ' matches with goal mismatch; examples (observed/score): ',
+                        COALESCE((SELECT rows FROM examples), 'none')
+                    ) AS detail
                 FROM bad
                 """,
             ),
