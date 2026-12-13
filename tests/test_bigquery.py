@@ -90,10 +90,12 @@ def test_ensure_table_accepts_bigquery_type_aliases() -> None:
     client.schemas["fixtures"] = [
         SimpleNamespace(name="home_goals", field_type="INTEGER"),
         SimpleNamespace(name="is_finished", field_type="BOOLEAN"),
+        SimpleNamespace(name="price_m", field_type="FLOAT"),
     ]
     schema = [
         SimpleNamespace(name="home_goals", field_type="INT64"),
         SimpleNamespace(name="is_finished", field_type="BOOL"),
+        SimpleNamespace(name="price_m", field_type="FLOAT64"),
     ]
 
     _ensure_table(

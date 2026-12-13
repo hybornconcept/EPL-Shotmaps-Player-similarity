@@ -40,7 +40,19 @@ SEASON_TABLES: dict[str, list[str]] = {
 }
 REPLACE_TABLES = ("teams", "team_logos")
 RUN_TABLES = ("etl_runs", "dq_results")
-_BQ_TYPE_ALIASES = {"INTEGER": "INT64", "BOOLEAN": "BOOL"}
+_BQ_TYPE_ALIASES = {
+    "BIGDECIMAL": "BIGNUMERIC",
+    "BIGINT": "INT64",
+    "BOOLEAN": "BOOL",
+    "BYTEINT": "INT64",
+    "DECIMAL": "NUMERIC",
+    "FLOAT": "FLOAT64",
+    "INTEGER": "INT64",
+    "INT": "INT64",
+    "RECORD": "STRUCT",
+    "SMALLINT": "INT64",
+    "TINYINT": "INT64",
+}
 
 
 @dataclass(frozen=True, slots=True)
