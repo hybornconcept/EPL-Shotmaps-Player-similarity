@@ -173,6 +173,47 @@ def test_cli_help_and_demo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     assert "Demo ETL" in res_demo.stdout
 
 
+def test_missing_shot_data_is_a_warning_not_a_failure(tmp_settings: Settings) -> None:
+    """A finished fixture without verified shots must not block publishing (it is retried)."""
+    warehouse = tmp_settings.warehouse_dir
+    warehouse.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(
+        {
+            "match_id": ["1"],
+            "match_date": [pd.Timestamp("2020-01-01")],
+            "home_goals": [1],
+            "away_goals": [0],
+            "is_finished": [True],
+        }
+    ).to_parquet(warehouse / "matches.parquet", index=False)
+    pd.DataFrame(
+        {
+            "shot_id": ["s1"],
+            "match_id": ["1"],
+            "is_goal": [True],
+            "is_own_goal": [False],
+            "xg": [0.3],
+            "x_norm": [0.9],
+            "y_norm": [0.5],
+        }
+    ).to_parquet(warehouse / "shots.parquet", index=False)
+    pd.DataFrame({"match_id": ["1"], "own_goals": [0], "minutes": [90]}).to_parquet(
+        warehouse / "player_matches.parquet", index=False
+    )
+    pd.DataFrame({"similarity_pct": [50.0]}).to_parquet(
+        warehouse / "player_similarity.parquet", index=False
+    )
+    pd.DataFrame({"match_id": ["1", "2"], "is_finished": [True, True]}).to_parquet(
+        warehouse / "fixtures.parquet", index=False
+    )  # fixture "2" has no verified shot data
+
+    report = run_quality_checks(tmp_settings)
+    cov = next(r for r in report.results if r.check_name == "fixture_shot_coverage")
+
+    assert report.passed and report.error_failures == 0
+    assert cov.severity == "warn" and cov.failed_count == 1
+
+
 def test_cli_run_reports_failed_quality_checks(
     tmp_settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -207,6 +248,5 @@ def test_cli_run_reports_failed_quality_checks(
 
     assert result.exit_code == 1
     assert (
-        "[FAIL] (error) temporal_and_minutes: 2 future matches; 0 invalid minutes"
-        in result.output
+        "[FAIL] (error) temporal_and_minutes: 2 future matches; 0 invalid minutes" in result.output
     )

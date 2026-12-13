@@ -1,6 +1,11 @@
 """ETL extractors for FotMob, Understat, FPL-Core-Insights, and Official FPL API."""
 
-from shotlab.extract.fotmob import FotMobBlockedError, FotMobExtractor
+from shotlab.extract.fotmob import (
+    FotMobBlockedError,
+    FotMobExtractor,
+    FotMobMismatchError,
+    envelope_problem,
+)
 from shotlab.extract.fpl_api import FplApiExtractor
 from shotlab.extract.fpl_core import FplCoreExtractor
 from shotlab.extract.http import PoliteHttpClient, RawPayload, sha256_bytes
@@ -18,6 +23,7 @@ __all__ = [
     "ExtractSummary",
     "FotMobBlockedError",
     "FotMobExtractor",
+    "FotMobMismatchError",
     "FplApiExtractor",
     "FplCoreExtractor",
     "PoliteHttpClient",
@@ -25,6 +31,7 @@ __all__ = [
     "UnderstatExtractor",
     "backfill_seasons",
     "default_sources",
+    "envelope_problem",
     "extract_season",
     "raw_payload_path",
     "save_raw_payload",

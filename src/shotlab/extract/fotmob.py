@@ -19,12 +19,16 @@ from __future__ import annotations
 import json
 import re
 import statistics
+import time
 from datetime import date, datetime
 from typing import Any
 
 import httpx
 
 from shotlab.extract.http import PoliteHttpClient, RawPayload
+from shotlab.logging import get_logger
+
+log = get_logger(__name__)
 
 BASE_URL = "https://www.fotmob.com"
 PREMIER_LEAGUE_ID = 47
@@ -93,6 +97,34 @@ _SHOT_TYPE_MAP = {
 
 class FotMobBlockedError(RuntimeError):
     """FotMob refused the request (401/403/429) or returned a page without embedded data."""
+
+
+class FotMobMismatchError(FotMobBlockedError):
+    """FotMob answered, but never with the finished match we asked for (stale/sibling page)."""
+
+
+def envelope_problem(env: dict[str, Any]) -> str | None:
+    """Why a FotMob match envelope cannot be trusted, or None when it is complete and consistent.
+
+    Used at fetch time (never cache bad data), when re-reading the cache (self-heal) and in the
+    loader, so one wrong page can never reach the warehouse or fail the quality gate.
+    """
+    side = env.get("shots") or {}
+    shots = [*side.get("h", []), *side.get("a", [])]
+    if not shots:  # pre-match snapshot or a fixture that has not been played yet
+        return "no shots (pre-match snapshot or another fixture)"
+    goals = (env.get("meta") or {}).get("goals")
+    if goals is not None:
+        # Shot goals must add up to the final score, and neither team may out-score its own tally
+        # (own goals are the only goals that may sit on the "wrong" side).
+        home, away = int(goals["h"]), int(goals["a"])
+        n_h = sum(s.get("result") == "Goal" for s in side.get("h", []))
+        n_a = sum(s.get("result") == "Goal" for s in side.get("a", []))
+        own = sum(s.get("result") == "OwnGoal" for s in shots)
+        if n_h > home or n_a > away or n_h + n_a + own != home + away:
+            seen = n_h + n_a + own
+            return f"shots show {seen} goals ({n_h}-{n_a}) but the score is {home}-{away}"
+    return None
 
 
 def normalize_team(name: str) -> str:
@@ -364,19 +396,49 @@ class FotMobExtractor:
         return out
 
     def fetch_match(self, match: dict[str, Any], season: int) -> RawPayload:
-        """Fetch shots + lineups for one finished match and wrap them in the shared envelope."""
+        """Fetch shots + lineups for one finished match, verified to be that exact match.
+
+        A pairing's home and away fixtures share ONE page address (the ``#id`` is browser-only),
+        and FotMob may serve a stale pre-match snapshot or the sibling fixture. So every page is
+        checked (right match id, shots present, shot goals == score) and, if it fails, retried
+        with cache-busting query strings. Nothing unverified is ever returned.
+        """
         match_id = str(match["id"])
-        page_url = str(match.get("page_url") or f"/match/{match_id}")
-        url = f"{self.base_url}{page_url.split('#')[0]}"
-        props = self._get_page_props(url)
-        envelope = match_to_envelope(
-            props, match_id=match_id, season=season, league=self.league, meta=match
-        )
-        return RawPayload(
-            source=self.name,
-            url=url,
-            season=season,
-            entity_id=f"match_{match_id}",
-            content_type="json",
-            data=json.dumps(envelope, ensure_ascii=False).encode(),
-        )
+        path = str(match.get("page_url") or f"/match/{match_id}").split("#")[0]
+        forms = ("", f"?matchId={match_id}", f"?matchId={match_id}&_={int(time.time())}")
+        reasons: list[str] = []
+        for query in forms:
+            url = f"{self.base_url}{path}{query}"
+            try:
+                props = self._get_page_props(url)
+            except FotMobBlockedError as exc:
+                if not query:  # the plain URL is refused: FotMob is blocking us, stop here
+                    raise
+                reasons.append(f"{query}: {exc}")
+                continue
+            except httpx.HTTPError as exc:  # 404 etc. on this URL form: try the next one
+                reasons.append(f"{query or 'plain'}: {exc.__class__.__name__}")
+                continue
+            page_id = str((props.get("general") or {}).get("matchId") or "")
+            if page_id and page_id != match_id:
+                reasons.append(f"{query or 'plain'}: page is match {page_id}")
+                continue
+            envelope = match_to_envelope(
+                props, match_id=match_id, season=season, league=self.league, meta=match
+            )
+            problem = envelope_problem(envelope)
+            if problem:
+                reasons.append(f"{query or 'plain'}: {problem}")
+                continue
+            if query:
+                log.info("fotmob_match_recovered", match_id=match_id, via=query.split("&")[0])
+            return RawPayload(
+                source=self.name,
+                url=url,
+                season=season,
+                entity_id=f"match_{match_id}",
+                content_type="json",
+                data=json.dumps(envelope, ensure_ascii=False).encode(),
+            )
+        who = f"{match['h']['title']} v {match['a']['title']}"
+        raise FotMobMismatchError(f"match {match_id} ({who}): " + "; ".join(reasons))

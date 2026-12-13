@@ -32,7 +32,6 @@ shotlab = "shotlab.cli:app"
 dev = [
     "pytest>=8.3.0",
     "pytest-cov>=6.0.0",
-    "pytest-mock>=3.14.0",
     "respx>=0.21.1",
     "hypothesis>=6.115.0",
     "ruff>=0.7.0",

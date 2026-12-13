@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fix `match_goal_reconciliation` failures on the ETL workflow. FotMob serves ONE page for a pairing's home and
+  away fixtures (the `#id` is browser-only), so it could return a stale pre-match snapshot or the sibling fixture.
+  `FotMobExtractor.fetch_match` now verifies the page (right match id, shots present, shot goals == score) and retries
+  with cache-busting URLs; unverified data is never cached. Cached files that fail the same check are refetched, the
+  loader skips them, and missing matches surface as the warn-level `fixture_shot_coverage` check instead of failing
+  the gate. The raw-data cache is now saved even when a later step fails.
 - Understat has been offline since early Nov 2026. Add a free FotMob extractor (`extract/fotmob.py`) that reads
   FotMob's public pages and writes the same raw envelope, so transform/SQL/app are unchanged. Default shot source is
   now `SHOTLAB_SHOT_SOURCE=fotmob`; a blocked source is logged and skipped instead of failing the ETL.

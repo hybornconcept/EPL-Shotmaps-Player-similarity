@@ -10,7 +10,12 @@ from pathlib import Path
 
 import httpx
 
-from shotlab.extract.fotmob import FotMobBlockedError, FotMobExtractor
+from shotlab.extract.fotmob import (
+    FotMobBlockedError,
+    FotMobExtractor,
+    FotMobMismatchError,
+    envelope_problem,
+)
 from shotlab.extract.fpl_api import FplApiExtractor
 from shotlab.extract.fpl_core import FplCoreExtractor
 from shotlab.extract.http import PoliteHttpClient, RawPayload, sha256_bytes
@@ -27,6 +32,7 @@ class ExtractSummary:
     fetched: int
     skipped: int
     sources: tuple[str, ...]
+    unresolved: int = 0  # finished FotMob matches we could not get a verified page for (retried)
 
 
 def raw_payload_path(raw_dir: Path, payload: RawPayload) -> Path:
@@ -83,6 +89,7 @@ def extract_season(
     owns = http is None
     fetched = 0
     skipped = 0
+    unresolved = 0
 
     try:
         # 0. FotMob (free): season fixtures/scores (1 request), then per-match shots and minutes.
@@ -107,11 +114,23 @@ def extract_season(
                         continue
                     existing = settings.raw_dir / "fotmob" / str(season) / f"match_{mid}.json"
                     if not full_refresh and existing.exists():
-                        skipped += 1
-                        continue
+                        problem = envelope_problem(json.loads(existing.read_text(encoding="utf-8")))
+                        if problem is None:
+                            skipped += 1
+                            continue
+                        # Self-heal: a cached file from an older run fails verification -> redo it
+                        log.warning("fotmob_cached_match_invalid", match_id=mid, problem=problem)
+                        existing.unlink()
                     try:
                         payload = fm.fetch_match(match, season=season)
-                    except (FotMobBlockedError, httpx.HTTPError) as exc:
+                    except FotMobMismatchError as exc:  # no verified page this run: retry next run
+                        unresolved += 1
+                        log.warning("fotmob_match_unresolved", match_id=mid, detail=str(exc))
+                        continue
+                    except FotMobBlockedError as exc:  # genuinely blocked: stop, do not hammer
+                        log.warning("fotmob_blocked_stopping", match_id=mid, error=str(exc))
+                        break
+                    except httpx.HTTPError as exc:
                         log.warning("fotmob_match_failed", match_id=mid, error=str(exc))
                         continue
                     if save_raw_payload(settings.raw_dir, payload, full_refresh=full_refresh):
@@ -166,8 +185,17 @@ def extract_season(
         if owns:
             client.close()
 
-    log.info("extract_complete", season=season, fetched=fetched, skipped=skipped, sources=sources)
-    return ExtractSummary(season=season, fetched=fetched, skipped=skipped, sources=sources)
+    log.info(
+        "extract_complete",
+        season=season,
+        fetched=fetched,
+        skipped=skipped,
+        unresolved=unresolved,
+        sources=sources,
+    )
+    return ExtractSummary(
+        season=season, fetched=fetched, skipped=skipped, sources=sources, unresolved=unresolved
+    )
 
 
 def backfill_seasons(

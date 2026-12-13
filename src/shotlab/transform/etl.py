@@ -17,6 +17,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from shotlab.extract.fotmob import envelope_problem
 from shotlab.extract.http import RawPayload
 from shotlab.extract.pipeline import pair_key, save_raw_payload
 from shotlab.logging import get_logger
@@ -62,12 +63,18 @@ def _load_raw_frames(settings: Settings) -> dict[str, pd.DataFrame]:
         *sorted((settings.raw_dir / "fotmob").glob("*/match_*.json")),
     ]
     seen_pairs: set[tuple[int, str, str]] = set()
+    excluded: list[str] = []
     if match_files:
         for fpath in match_files:
             data = json.loads(fpath.read_text(encoding="utf-8"))
+            from_fotmob = fpath.parent.parent.name == "fotmob"
+            # Guard: a FotMob file that is not the finished, score-consistent match never loads
+            if from_fotmob and (problem := envelope_problem(data)):
+                excluded.append(f"{data.get('match_id')}: {problem}")
+                continue
             _h, _a = pair_key(data.get("meta", {}))
             pair = (int(data["season"]), _h, _a)
-            if pair in seen_pairs and fpath.parent.parent.name == "fotmob":
+            if pair in seen_pairs and from_fotmob:
                 continue
             seen_pairs.add(pair)
             fetched_at = datetime.fromtimestamp(fpath.stat().st_mtime, tz=UTC).isoformat()
@@ -158,6 +165,9 @@ def _load_raw_frames(settings: Settings) -> dict[str, pd.DataFrame]:
                             "fetched_at": fetched_at,
                         }
                     )
+
+    if excluded:  # visible but not fatal: these matches are refetched by the next extract run
+        log.warning("fotmob_matches_excluded", count=len(excluded), examples=excluded[:5])
 
     fpl_stat_rows: list[dict[str, Any]] = []
     fc_root = settings.raw_dir / "fpl_core"

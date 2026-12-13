@@ -42,7 +42,7 @@ cloud publishing are optional.
 
 | Source | Data used | Notes |
 | --- | --- | --- |
-| [FotMob](https://www.fotmob.com/) | Fixtures, scores, shot events, xG, coordinates, and lineups/minutes. | Default shot source; requests are rate-limited and cached incrementally. |
+| [FotMob](https://www.fotmob.com/) | Fixtures, scores, shot events, xG, coordinates, and lineups/minutes. | Default shot source. Each match page is verified (right match, finished, shot goals equal the score) before it is cached; finished matches are fetched once. |
 | [FPL-Core-Insights](https://github.com/olbauday/FPL-Core-Insights) | Per-match passing, creation, shooting, and defending statistics. | Supplies recent-season player features for the similarity model. |
 | [Official FPL API](https://fantasy.premierleague.com/api/) | Player IDs, positions, clubs, and reference information. | Used to enrich current-season player records. |
 | [Understat](https://understat.com/) | Legacy fixtures, shots, and roster data. | The adapter remains available for explicitly selected legacy pulls; Understat has been offline since November 2026. |
@@ -317,7 +317,12 @@ tests/                        Unit, integration, and Streamlit smoke tests
 ## Limitations and responsible use
 
 - FotMob and FPL source schemas can change; parsing checks and the quality gate are designed to
-  surface unexpected changes.
+  surface unexpected changes. Matches FotMob cannot serve correctly are left out and retried on the
+  next run (`fixture_shot_coverage` warning), never guessed.
+- FotMob's [terms](https://www.fotmob.com/tos.txt) restrict automated and bulk retrieval and limit
+  use to personal, non-commercial purposes. This project keeps to a polite, cached, incremental
+  pull and does not redistribute the raw data. Keep the repository and dashboard non-commercial,
+  or obtain FotMob's written consent before using the data commercially.
 - Understat is currently offline. Its extractor is retained as an explicit legacy source; it is
   not the default and is still covered by tests.
 - FPL-Core-Insights provides recent-season match statistics, while the Official FPL API supplies

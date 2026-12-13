@@ -11,7 +11,9 @@ import respx
 from shotlab.extract import (
     FotMobBlockedError,
     FotMobExtractor,
+    FotMobMismatchError,
     PoliteHttpClient,
+    envelope_problem,
     extract_season,
 )
 from shotlab.extract.fotmob import match_to_envelope, parse_next_data
@@ -36,7 +38,7 @@ LEAGUE_PROPS = {
                 "status": {
                     "finished": True,
                     "utcTime": "2026-08-22T11:30:00.000Z",
-                    "scoreStr": "2 - 1",
+                    "scoreStr": "1 - 0",
                 },
             },
             {
@@ -205,3 +207,115 @@ def test_understat_cached_matches_are_not_double_counted(tmp_settings: Settings)
             s["id"] = f"fm{s['id']}"
     dst.write_text(json.dumps(data))
     assert run_transform(tmp_settings).table_rows["shots"] == before
+
+
+# --- Wrong/stale page protection (the "goal mismatch" failure seen on GitHub Actions) -----------
+
+# A pairing's home and away fixtures share ONE page address, so FotMob may answer with the sibling
+# fixture or a stale pre-match snapshot. These are the three shapes that were seen in the wild.
+PRE_MATCH = {"general": {"matchId": "111"}, "content": {"shotmap": {"shots": []}}}
+SIBLING = {**MATCH_PROPS, "general": {"matchId": "999"}}  # right pair, wrong match
+GOOD = {**MATCH_PROPS, "general": {"matchId": "111"}}
+FIXTURE = {
+    "id": "111",
+    "datetime": "2026-08-22 11:30:00",
+    "h": {"id": "9825", "title": "Arsenal"},
+    "a": {"id": "8456", "title": "Manchester City"},
+    "goals": {"h": 1, "a": 0},
+    "page_url": "/matches/arsenal-vs-man-city/abc#111",
+}
+
+
+def _client() -> PoliteHttpClient:
+    return PoliteHttpClient(IngestConfig(min_delay_seconds=0.0, max_retries=1, timeout_seconds=5.0))
+
+
+def _good_env() -> dict:  # type: ignore[type-arg]
+    return match_to_envelope(GOOD, match_id="111", season=2026, league="EPL", meta=FIXTURE)
+
+
+def test_envelope_problem_flags_missing_and_inconsistent_data() -> None:
+    assert envelope_problem(_good_env()) is None
+    empty = {**_good_env(), "shots": {"h": [], "a": []}}
+    assert "no shots" in str(envelope_problem(empty))
+    wrong_score = _good_env()
+    wrong_score["meta"] = {**FIXTURE, "goals": {"h": 0, "a": 3}}  # another match's scoreline
+    assert "score is 0-3" in str(envelope_problem(wrong_score))
+    swapped = _good_env()
+    swapped["meta"] = {**FIXTURE, "goals": {"h": 0, "a": 1}}  # same total, goal on the wrong team
+    assert envelope_problem(swapped) is not None
+    own_goal = _good_env()  # the only goal is an own goal credited to the other side: allowed
+    own_goal["shots"]["h"][0]["result"] = "OwnGoal"
+    assert envelope_problem(own_goal) is None
+
+
+@respx.mock
+def test_fetch_match_recovers_with_cache_busting_url() -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        # plain URL -> stale pre-match snapshot; ?matchId= -> sibling; ...&_=ts -> the real page
+        if "_" in request.url.params:
+            return httpx.Response(200, text=_page(GOOD))
+        return httpx.Response(200, text=_page(SIBLING if request.url.params else PRE_MATCH))
+
+    route = respx.get("https://www.fotmob.com/matches/arsenal-vs-man-city/abc").mock(
+        side_effect=answer
+    )
+    http = _client()
+    try:
+        payload = FotMobExtractor(http).fetch_match(FIXTURE, season=2026)
+    finally:
+        http.close()
+    assert route.call_count == 3
+    assert envelope_problem(json.loads(payload.data)) is None
+
+
+@respx.mock
+def test_fetch_match_never_returns_unverified_data() -> None:
+    respx.get("https://www.fotmob.com/matches/arsenal-vs-man-city/abc").mock(
+        return_value=httpx.Response(200, text=_page(SIBLING))
+    )
+    http = _client()
+    try:
+        with pytest.raises(FotMobMismatchError, match="page is match 999"):
+            FotMobExtractor(http).fetch_match(FIXTURE, season=2026)
+    finally:
+        http.close()
+
+
+@respx.mock
+def test_unresolved_match_is_skipped_not_fatal_and_cache_self_heals(
+    tmp_settings: Settings,
+) -> None:
+    tmp_settings.ingest = IngestConfig(min_delay_seconds=0.0, max_retries=1, timeout_seconds=5.0)
+    respx.get(url__startswith="https://www.fotmob.com/leagues/47").mock(
+        return_value=httpx.Response(200, text=_page(LEAGUE_PROPS))
+    )
+    match_route = respx.get("https://www.fotmob.com/matches/arsenal-vs-man-city/abc").mock(
+        return_value=httpx.Response(200, text=_page(SIBLING))
+    )
+    raw = tmp_settings.raw_dir / "fotmob" / "2026"
+    raw.mkdir(parents=True)
+    bad = raw / "match_111.json"
+    bad.write_text(json.dumps({**_good_env(), "shots": {"h": [], "a": []}}))  # old bad cache file
+
+    # The bad cached file is detected and dropped; FotMob still serves the wrong page -> unresolved
+    first = extract_season(tmp_settings, 2026, sources=("fotmob",))
+    assert first.unresolved == 1 and not bad.exists()
+    assert _load_raw_frames(tmp_settings)["raw_understat_shots"].empty
+
+    # Once FotMob serves the right page the match is fetched and stored
+    match_route.mock(return_value=httpx.Response(200, text=_page(GOOD)))
+    second = extract_season(tmp_settings, 2026, sources=("fotmob",))
+    assert second.unresolved == 0 and bad.exists()
+    assert len(_load_raw_frames(tmp_settings)["raw_understat_shots"]) == 3
+
+
+def test_loader_excludes_invalid_fotmob_files(tmp_settings: Settings) -> None:
+    raw = tmp_settings.raw_dir / "fotmob" / "2026"
+    raw.mkdir(parents=True)
+    (raw / "match_111.json").write_text(json.dumps(_good_env()))
+    other = {**_good_env(), "match_id": "222", "shots": {"h": [], "a": []}}
+    other["meta"] = {**FIXTURE, "id": "222", "h": {"id": "1", "title": "Chelsea"}}
+    (raw / "match_222.json").write_text(json.dumps(other))
+    frames = _load_raw_frames(tmp_settings)
+    assert list(frames["raw_understat_matches"]["match_id"]) == ["111"]

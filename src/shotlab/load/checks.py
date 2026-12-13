@@ -34,9 +34,11 @@ def run_quality_checks(settings: Settings) -> QualityReport:
     """Validate shots, matches, player_matches, and similarity Parquet tables."""
     conn = duckdb.connect(database=":memory:")
     try:
-        for tbl in ("shots", "matches", "player_matches", "player_similarity"):
+        for tbl in ("shots", "matches", "player_matches", "player_similarity", "fixtures"):
             p = settings.warehouse_dir / f"{tbl}.parquet"
             df = pd.read_parquet(p) if p.exists() else pd.DataFrame()
+            if tbl == "fixtures" and df.empty:  # optional table: keep its columns for the SQL
+                df = pd.DataFrame({"match_id": pd.Series(dtype="string"), "is_finished": []})
             conn.register(tbl, df)
 
         checks: list[tuple[str, str, str]] = [
@@ -116,6 +118,21 @@ def run_quality_checks(settings: Settings) -> QualityReport:
                         COALESCE((SELECT rows FROM examples), 'none')
                     ) AS detail
                 FROM bad
+                """,
+            ),
+            (
+                # Missing is not wrong: finished fixtures without a verified FotMob page are left
+                # out of the warehouse (never guessed) and retried on the next run.
+                "fixture_shot_coverage",
+                "warn",
+                """
+                SELECT
+                    COUNT(*)::BIGINT AS bad,
+                    CONCAT(CAST(COUNT(*) AS VARCHAR),
+                           ' finished fixtures have no verified shot data yet (retried each run)'
+                    ) AS detail
+                FROM fixtures f
+                WHERE f.is_finished AND f.match_id NOT IN (SELECT match_id FROM matches)
                 """,
             ),
             (

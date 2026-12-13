@@ -102,7 +102,12 @@ def probe(
     season: int | None = typer.Option(None, "--season", "-s", help="Season start year."),
 ) -> None:
     """Check that the free shot source (FotMob) is reachable from this machine / CI runner."""
-    from shotlab.extract import FotMobBlockedError, FotMobExtractor, PoliteHttpClient
+    from shotlab.extract import (
+        FotMobBlockedError,
+        FotMobExtractor,
+        FotMobMismatchError,
+        PoliteHttpClient,
+    )
 
     _init_logging()
     settings = get_settings()
@@ -116,20 +121,28 @@ def probe(
         if not done:
             typer.echo("No finished matches yet; nothing to test shots against.")
             return
-        sample = done[-1]
-        env = json.loads(fm.fetch_match(sample, season=target).data)
-        n_h, n_a = len(env["shots"]["h"]), len(env["shots"]["a"])
-        xg = sum(float(s["xG"]) for s in env["shots"]["h"] + env["shots"]["a"])
-        # Minutes per team should add up to ~990 (11 players x 90); far off means lineups changed
-        mins = [sum(int(p["time"]) for p in env["rosters"][k].values()) for k in ("h", "a")]
-        typer.echo(
-            f"match {sample['h']['title']} v {sample['a']['title']}: shots={n_h}+{n_a} "
-            f"xG_total={xg:.2f} minutes={mins[0]}/{mins[1]} (expect ~990 each)"
-        )
-        if not all(900 <= m <= 1200 for m in mins):
-            typer.echo("WARNING: roster minutes look wrong; per-90 stats would be off.", err=True)
-        if n_h + n_a == 0:
-            typer.echo("Match page loaded but contained no shots.", err=True)
+        # Oldest + newest finished match: the oldest shares its page address with a fixture that is
+        # still to be played, which is exactly where FotMob serves stale or sibling pages.
+        unverified = 0
+        for sample in {m["id"]: m for m in (done[0], done[-1])}.values():
+            who = f"{sample['h']['title']} v {sample['a']['title']}"
+            try:
+                env = json.loads(fm.fetch_match(sample, season=target).data)
+            except FotMobMismatchError as exc:
+                unverified += 1
+                typer.echo(f"match {who}: NOT VERIFIED - {exc}", err=True)
+                continue
+            n_h, n_a = len(env["shots"]["h"]), len(env["shots"]["a"])
+            xg = sum(float(s["xG"]) for s in env["shots"]["h"] + env["shots"]["a"])
+            # Minutes per team should add up to ~990 (11 players x 90); far off = lineups changed
+            mins = [sum(int(p["time"]) for p in env["rosters"][k].values()) for k in ("h", "a")]
+            typer.echo(
+                f"match {who}: verified, shots={n_h}+{n_a} xG_total={xg:.2f} "
+                f"minutes={mins[0]}/{mins[1]} (expect ~990 each)"
+            )
+            if not all(900 <= m <= 1200 for m in mins):
+                typer.echo("WARNING: roster minutes look wrong; per-90 would be off.", err=True)
+        if unverified:
             raise typer.Exit(code=2)
     except FotMobBlockedError as exc:
         typer.echo(f"FotMob blocked or changed: {exc}", err=True)
