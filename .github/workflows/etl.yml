@@ -1,0 +1,78 @@
+name: ETL to BigQuery
+
+on:
+  schedule:
+    - cron: "0 5 */2 * *" # 05:00 UTC on odd days of the month (~every 2 days)
+  workflow_dispatch:
+    inputs:
+      refresh_essentials:
+        description: "Re-download club badges even if BigQuery already has them"
+        type: boolean
+        default: false
+      backfill:
+        description: "Backfill all seasons from 2022/23 first (slow; use for the first run)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: etl-bigquery
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  etl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      SHOTLAB_BACKEND: bigquery
+      SHOTLAB_GCP_PROJECT: ${{ vars.GCP_PROJECT }}
+      SHOTLAB_BQ_DATASET: ${{ vars.BQ_DATASET || 'shotlab' }}
+      SHOTLAB_BQ_LOCATION: ${{ vars.BQ_LOCATION || 'US' }}
+      SHOTLAB_LOG_FORMAT: json
+      SHOTLAB_SHOT_SOURCE: fotmob # Understat has been offline since Nov 2026
+      SHOTLAB_INGEST__MIN_DELAY_SECONDS: "2.0" # be gentle with FotMob
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked --group dev
+
+      - name: Quality gate (lint + tests)
+        run: |
+          uv run ruff check src app tests
+          uv run pytest
+
+      - name: Restore raw data cache (makes extraction incremental)
+        uses: actions/cache@v4
+        with:
+          path: data/raw
+          key: raw-${{ github.run_id }}
+          restore-keys: raw-
+
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      # Run once: clubs + badges. Skipped automatically when BigQuery already has them.
+      - name: Stage 0 - essentials (clubs and badges, once)
+        run: uv run shotlab essentials --if-missing --publish ${{ inputs.refresh_essentials && '--force' || '' }}
+
+      - name: Probe shot source (informational, never blocks the run)
+        continue-on-error: true
+        run: uv run shotlab probe
+
+      - name: Backfill (manual, optional)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.backfill }}
+        run: uv run shotlab backfill
+
+      - name: Stage 1 - reference data (clubs, players, prices, fixtures + scores)
+        run: uv run shotlab bootstrap --publish
+
+      - name: Stage 2 - shots and gameweek stats (incremental), checks, publish
+        run: uv run shotlab run --publish

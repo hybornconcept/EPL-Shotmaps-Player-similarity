@@ -1,0 +1,22 @@
+name: Probe shot source (FotMob)
+
+# Manual, free, ~1 minute: checks that FotMob's public pages are reachable from a GitHub runner
+# and that shots/xG parse correctly. Run this once before trusting the scheduled ETL.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Fetch season fixtures and one finished match
+        run: uv run shotlab probe

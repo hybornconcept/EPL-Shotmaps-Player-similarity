@@ -1,0 +1,13 @@
+league: EPL
+backfill_start_season: 2022
+# current_season is derived from the date (Aug-Jul); override with SHOTLAB_CURRENT_SEASON
+
+ingest:
+  min_delay_seconds: 1.1
+  max_retries: 3
+  timeout_seconds: 25
+  user_agent: "shotlab/0.1 (non-commercial research)"
+
+duckdb:
+  memory_limit: "2GB"
+  threads: 4

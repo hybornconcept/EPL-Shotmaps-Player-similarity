@@ -1,0 +1,132 @@
+"""ETL tests: extractors, DuckDB/Parquet transform, quality checks, and CLI."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+import pandas as pd
+import pytest
+import respx
+from typer.testing import CliRunner
+
+from shotlab.cli import app
+from shotlab.extract import (
+    FplApiExtractor,
+    FplCoreExtractor,
+    PoliteHttpClient,
+    UnderstatExtractor,
+)
+from shotlab.load import DuckDBRepository, record_etl_run, run_quality_checks
+from shotlab.settings import IngestConfig, Settings, get_settings
+from shotlab.transform import run_transform, seed_demo_raw
+
+
+@respx.mock
+def test_extractors_with_http_mocks() -> None:
+    respx.get("https://understat.com/getLeagueData/EPL/2026").mock(
+        return_value=httpx.Response(
+            200,
+            json={"dates": [{"id": "12345", "isResult": True, "datetime": "2026-09-01 15:00:00"}]},
+        )
+    )
+    respx.get("https://understat.com/getMatchData/12345").mock(
+        return_value=httpx.Response(
+            200,
+            json={"shots": {"h": [], "a": []}, "rosters": {"h": {}, "a": {}}},
+        )
+    )
+    respx.get(
+        "https://raw.githubusercontent.com/olbauday/FPL-Core-Insights/main/data/2026-2027/By%20Tournament/Premier%20League/GW1/playermatchstats.csv"
+    ).mock(return_value=httpx.Response(200, text="player_id,match_id,minutes_played\n17,m1,90\n"))
+    respx.get("https://fantasy.premierleague.com/api/bootstrap-static/").mock(
+        return_value=httpx.Response(200, json={"teams": [], "elements": []})
+    )
+
+    cfg = IngestConfig(min_delay_seconds=0.0, max_retries=1, timeout_seconds=5.0)
+    http = PoliteHttpClient(cfg)
+    try:
+        us = UnderstatExtractor(http, league="EPL")
+        matches = us.list_matches(2026)
+        assert len(matches) == 1
+        payload = us.fetch_match("12345", season=2026, match_meta=matches[0])
+        assert json.loads(payload.data.decode("utf-8"))["match_id"] == "12345"
+
+        fc = FplCoreExtractor(http)
+        gw1 = fc.fetch_gameweek_stats(2026, 1)
+        assert gw1 is not None and gw1.content_type == "csv"
+
+        fa = FplApiExtractor(http)
+        assert fa.fetch_bootstrap(2026).entity_id == "bootstrap_static"
+    finally:
+        http.close()
+
+
+def _df_hash(df: pd.DataFrame) -> str:
+    return hashlib.sha256(
+        pd.util.hash_pandas_object(df, index=False).to_numpy().tobytes()
+    ).hexdigest()
+
+
+def test_etl_end_to_end_and_idempotency(tmp_settings: Settings) -> None:
+    started = datetime.now(UTC)
+    seed_demo_raw(tmp_settings)
+    summary = run_transform(tmp_settings)
+
+    assert summary.table_rows["shots"] > 0
+    assert summary.table_rows["player_shooting_summary"] > 0
+    assert summary.table_rows["player_features"] > 0
+    assert summary.table_rows["player_similarity"] > 0
+
+    h_shots_1 = _df_hash(pd.read_parquet(tmp_settings.warehouse_dir / "shots.parquet"))
+    h_sim_1 = _df_hash(pd.read_parquet(tmp_settings.warehouse_dir / "player_similarity.parquet"))
+
+    dq = run_quality_checks(tmp_settings)
+    assert dq.passed is True, [r for r in dq.results if not r.passed]
+
+    run_id = record_etl_run(
+        settings=tmp_settings,
+        season=tmp_settings.current_season,
+        status="success",
+        shots_rows=summary.table_rows["shots"],
+        fpl_rows=summary.table_rows["fpl_stats"],
+        duration_seconds=0.5,
+        started_at=started,
+        report=dq,
+    )
+    assert len(run_id) == 12
+
+    run_transform(tmp_settings)
+    h_shots_2 = _df_hash(pd.read_parquet(tmp_settings.warehouse_dir / "shots.parquet"))
+    h_sim_2 = _df_hash(pd.read_parquet(tmp_settings.warehouse_dir / "player_similarity.parquet"))
+    assert h_shots_1 == h_shots_2
+    assert h_sim_1 == h_sim_2
+
+    repo = DuckDBRepository(tmp_settings)
+    assert repo.has_data() is True
+    assert not repo.get_seasons().empty
+    assert not repo.get_shooting_summary_for_season(2022).empty
+    assert not repo.get_player_shots(2022, "8260").empty
+    assert not repo.get_player_features().empty
+    assert not repo.get_pipeline_runs().empty
+    assert not repo.get_latest_dq_results().empty
+    assert not repo.get_table_row_counts().empty
+
+
+def test_cli_help_and_demo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = CliRunner()
+    res_help = runner.invoke(app, ["--help"])
+    assert res_help.exit_code == 0
+    assert "extract" in res_help.stdout
+    assert "transform" in res_help.stdout
+    assert "demo" in res_help.stdout
+
+    data_dir = tmp_path / "cli_data"
+    monkeypatch.setenv("SHOTLAB_DATA_DIR", str(data_dir))
+    get_settings.cache_clear()
+    res_demo = runner.invoke(app, ["demo"])
+    assert res_demo.exit_code == 0, res_demo.output
+    assert "Demo ETL" in res_demo.stdout

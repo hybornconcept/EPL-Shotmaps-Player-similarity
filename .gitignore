@@ -1,0 +1,38 @@
+# Python & uv
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+.coverage
+htmlcov/
+
+# Local data & secrets
+data/
+.env
+*.json
+!docs/**/*.json
+!tests/fixtures/**/*.json
+.streamlit/secrets.toml
+
+# Private design references
+docs/reference/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Tool caches
+.hypothesis/
+*.egg-info/
+
+# Extra secret / editor safety (append to the end)
+.env.*
+!.env.example
+credentials*
+*.pem
+*.key
+.vscode/
+.idea/

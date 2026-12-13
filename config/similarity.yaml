@@ -1,0 +1,46 @@
+# Player similarity model configuration (v1 - FPL-Core-Insights current season)
+min_minutes: 450
+low_minutes_flag: 900
+top_k: 50
+default_display_k: 10
+same_position_group_default: true
+winsorize_limits: [0.01, 0.99]
+display_range: [0.0, 10.0] # Alternative reference range: [4.5, 9.5]
+near_zero_score_threshold: 1.0
+
+group_weights:
+  passing: 1.0
+  creation: 1.0
+  shooting: 1.0
+  defending: 1.0
+
+feature_groups:
+  passing:
+    - accurate_passes_p90
+    - accurate_pass_pct
+    - final_third_passes_p90
+    - accurate_long_balls_p90
+  creation:
+    - chances_created_p90
+    - xa_p90
+    - successful_dribbles_p90
+    - touches_opposition_box_p90
+    - accurate_crosses_p90
+  shooting:
+    - xg_p90
+    - total_shots_p90
+    - shots_on_target_p90
+    - xgot_p90
+  defending:
+    - tackles_won_p90
+    - interceptions_p90
+    - blocks_p90
+    - clearances_p90
+    - recoveries_p90
+    - duels_won_p90
+
+# Known comparable pairs used in validation smoke checks
+known_comparable_pairs:
+  - ["Bukayo Saka", "Mohamed Salah"]
+  - ["Declan Rice", "Rodri"]
+  - ["William Saliba", "Virgil van Dijk"]
