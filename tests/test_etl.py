@@ -6,6 +6,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pandas as pd
@@ -13,7 +14,7 @@ import pytest
 import respx
 from typer.testing import CliRunner
 
-from shotlab.cli import app
+import shotlab.cli as cli_module
 from shotlab.extract import (
     FplApiExtractor,
     FplCoreExtractor,
@@ -118,7 +119,7 @@ def test_etl_end_to_end_and_idempotency(tmp_settings: Settings) -> None:
 
 def test_cli_help_and_demo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runner = CliRunner()
-    res_help = runner.invoke(app, ["--help"])
+    res_help = runner.invoke(cli_module.app, ["--help"])
     assert res_help.exit_code == 0
     assert "extract" in res_help.stdout
     assert "transform" in res_help.stdout
@@ -127,6 +128,45 @@ def test_cli_help_and_demo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     data_dir = tmp_path / "cli_data"
     monkeypatch.setenv("SHOTLAB_DATA_DIR", str(data_dir))
     get_settings.cache_clear()
-    res_demo = runner.invoke(app, ["demo"])
+    res_demo = runner.invoke(cli_module.app, ["demo"])
     assert res_demo.exit_code == 0, res_demo.output
     assert "Demo ETL" in res_demo.stdout
+
+
+def test_cli_run_reports_failed_quality_checks(
+    tmp_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = SimpleNamespace(
+        passed=False,
+        error_failures=1,
+        results=(
+            SimpleNamespace(
+                passed=False,
+                severity="error",
+                check_name="temporal_and_minutes",
+                detail="2 future matches; 0 invalid minutes",
+            ),
+        ),
+    )
+    monkeypatch.setattr(cli_module, "_init_logging", lambda: None)
+    monkeypatch.setattr(cli_module, "get_settings", lambda: tmp_settings)
+    monkeypatch.setattr(
+        cli_module,
+        "extract_season",
+        lambda *args, **kwargs: SimpleNamespace(fetched=1),
+    )
+    monkeypatch.setattr(
+        cli_module,
+        "run_transform",
+        lambda settings: SimpleNamespace(table_rows={"shots": 3, "fpl_stats": 2}),
+    )
+    monkeypatch.setattr(cli_module, "run_quality_checks", lambda settings: report)
+    monkeypatch.setattr(cli_module, "record_etl_run", lambda **kwargs: "test-run")
+
+    result = CliRunner().invoke(cli_module.app, ["run"])
+
+    assert result.exit_code == 1
+    assert (
+        "[FAIL] (error) temporal_and_minutes: 2 future matches; 0 invalid minutes"
+        in result.output
+    )

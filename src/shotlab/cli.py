@@ -282,6 +282,12 @@ def run(
         f"fetched={ex_summary.fetched} | shots={tr_summary.table_rows.get('shots', 0)}"
     )
     if not dq_report.passed:
+        for result in dq_report.results:
+            if not result.passed and result.severity == "error":
+                typer.echo(
+                    f"[FAIL] ({result.severity}) {result.check_name}: {result.detail}",
+                    err=True,
+                )
         raise typer.Exit(code=1)
     if publish:
         pub = publish_to_bigquery(settings, run_id=run_id)
