@@ -10,7 +10,7 @@ import pytest
 from google.api_core.exceptions import NotFound
 
 from shotlab.load import BigQueryRepository, publish_to_bigquery
-from shotlab.load.bigquery import prepare_frame, schema_for
+from shotlab.load.bigquery import _ensure_table, prepare_frame, schema_for
 from shotlab.settings import Settings
 
 
@@ -83,6 +83,22 @@ def test_prepare_and_schema_types() -> None:
     types = {f.name: f.field_type for f in schema_for(prepare_frame(df))}
     assert types == {"a": "INT64", "b": "FLOAT64", "c": "BOOL", "d": "STRING", "e": "DATETIME"}
     assert str(prepare_frame(df)["e"].dtype) == "datetime64[us]"
+
+
+def test_ensure_table_accepts_bigquery_type_aliases() -> None:
+    client = FakeClient(existing={"fixtures"})
+    client.schemas["fixtures"] = [
+        SimpleNamespace(name="home_goals", field_type="INTEGER"),
+        SimpleNamespace(name="is_finished", field_type="BOOLEAN"),
+    ]
+    schema = [
+        SimpleNamespace(name="home_goals", field_type="INT64"),
+        SimpleNamespace(name="is_finished", field_type="BOOL"),
+    ]
+
+    _ensure_table(
+        client, "proj.shotlab.fixtures", schema, partitioned=False, cluster=[]  # type: ignore[arg-type]
+    )
 
 
 def test_publish_dry_run_needs_no_client(built_demo_settings: Settings) -> None:

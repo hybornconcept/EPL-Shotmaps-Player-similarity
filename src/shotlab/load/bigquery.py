@@ -40,6 +40,7 @@ SEASON_TABLES: dict[str, list[str]] = {
 }
 REPLACE_TABLES = ("teams", "team_logos")
 RUN_TABLES = ("etl_runs", "dq_results")
+_BQ_TYPE_ALIASES = {"INTEGER": "INT64", "BOOLEAN": "BOOL"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,7 +135,15 @@ def _ensure_table(
         return
     have = {f.name: f.field_type for f in existing.schema}
     want = {f.name: f.field_type for f in schema}
-    if have != want:
+    normalized_have = {
+        name: _BQ_TYPE_ALIASES.get(field_type.upper(), field_type.upper())
+        for name, field_type in have.items()
+    }
+    normalized_want = {
+        name: _BQ_TYPE_ALIASES.get(field_type.upper(), field_type.upper())
+        for name, field_type in want.items()
+    }
+    if normalized_have != normalized_want:
         raise RuntimeError(
             f"Schema drift on {table_id}: BigQuery has {sorted(have.items())} but the "
             f"warehouse produces {sorted(want.items())}. Drop the table "
